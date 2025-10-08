@@ -17,7 +17,9 @@
       position:relative;
     }
     #address { flex:1; padding:10px 12px; font-size:15px; border-radius:6px; border:1px solid #ddd; }
-    #find-btn { padding:10px 14px; font-size:15px; border-radius:6px; border:0; background:#1a73e8; color:#fff; cursor:pointer; }
+    #find-btn, #reset-btn { padding:10px 14px; font-size:15px; border-radius:6px; border:0; cursor:pointer; }
+    #find-btn { background:#1a73e8; color:#fff; }
+    #reset-btn { background:#aaa; color:#fff; }
     #status { font-size:13px; color:#666; margin-left:8px; min-width:220px; }
     #map { height:60vh; width:100%; }
     #results { padding:12px; background:#fafafa; border-top:1px solid #eee; }
@@ -40,6 +42,7 @@
   <div id="topbar">
     <input id="address" placeholder="Enter postcode or address (or pick from suggestions)..." />
     <button id="find-btn">Find nearest</button>
+    <button id="reset-btn">Reset</button>
     <div id="status">Loading markers…</div>
   </div>
 
@@ -59,8 +62,6 @@ const DEFAULT_ZOOM = 12;
 let map, geocoder, infoWindow;
 const allMarkers = [];
 const highlightedMarkers = [];
-let cachedSheetData = null;
-let postcodeMarker = null; // <-- NEW: store user postcode marker
 
 function updateStatus(txt) { document.getElementById('status').textContent = txt; }
 
@@ -99,6 +100,7 @@ function initAutocomplete() {
 
 function attachUIHandlers() {
   document.getElementById('find-btn').addEventListener('click', onFindClick);
+  document.getElementById('reset-btn').addEventListener('click', onResetClick);
   document.getElementById('address').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); onFindClick(); }
   });
@@ -119,35 +121,41 @@ async function onFindClick() {
   }
 }
 
-// ---------- UPDATED: Add blue postcode marker ----------
 function onUserLocationSelected(latLng) {
   if (!latLng) return;
-
-  // Remove previous postcode marker if exists
-  if (postcodeMarker) postcodeMarker.setMap(null);
-
-  postcodeMarker = new google.maps.Marker({
-    position: latLng,
-    map: map,
-    title: 'Your postcode',
-    icon: 'http://maps.google.com/mapfiles/ms/icons/blue-dot.png'
-  });
-
   map.panTo(latLng);
   findAndShowNearest(latLng);
 }
 
+/* ---------------- Reset function ---------------- */
+function onResetClick() {
+  highlightedMarkers.forEach(m => {
+    m.setIcon(null);
+    m.setZIndex(null);
+    m.setAnimation(null);
+  });
+  highlightedMarkers.length = 0;
+
+  document.getElementById('results').innerHTML = '<em>Type an address and press "Find nearest" or choose from suggestions.</em>';
+  document.getElementById('address').value = '';
+
+  map.setCenter(DEFAULT_CENTER);
+  map.setZoom(DEFAULT_ZOOM);
+
+  updateStatus('Map reset.');
+}
+
+/* ---------------- Load Google Sheet CSV and parse ---------------- */
 async function loadSheetData() {
-  if (cachedSheetData) return cachedSheetData;
   updateStatus('Fetching sheet...');
   const txt = await fetchText(CSV_EXPORT_URL);
   updateStatus('Parsing sheet...');
   const rows = parseCSV(txt);
-  cachedSheetData = rows;
   updateStatus(`${rows.length} rows loaded — placing markers...`);
   return rows;
 }
 
+/* ---------------- Place markers on the map ---------------- */
 function placeMarkers(rows) {
   allMarkers.forEach(m => m.setMap(null));
   allMarkers.length = 0;
@@ -164,38 +172,42 @@ function placeMarkers(rows) {
       title: row.name || row.address || `Marker ${i+1}`
     });
     marker.metadata = row;
-    marker.addListener('click', () => openInfoForMarker(marker));
+    marker.addListener('click', () => { openInfoForMarker(marker); });
     allMarkers.push(marker);
   });
 
-  if (allMarkers.length === 0) {
+  if (!allMarkers.length) {
     updateStatus('No markers found in sheet.');
     map.setCenter(DEFAULT_CENTER);
     map.setZoom(DEFAULT_ZOOM);
     document.getElementById('results').innerHTML = '<em>No locations available.</em>';
     return;
   }
+
   fitMapToAllMarkers();
   updateStatus(`${allMarkers.length} markers placed.`);
   document.getElementById('results').innerHTML = '<em>Type an address and press "Find nearest" or choose from suggestions.</em>';
 }
 
+/* ---------------- Find nearest N and show ---------------- */
 function findAndShowNearest(latLng) {
-  if (!latLng || allMarkers.length === 0) return;
-  const distances = allMarkers.map((m, idx) => {
-    return { marker: m, dist: google.maps.geometry.spherical.computeDistanceBetween(latLng, m.getPosition()), row: m.metadata };
+  if (!latLng || !allMarkers.length) return;
+  const distances = allMarkers.map(m => {
+    return { marker: m, dist: google.maps.geometry.spherical.computeDistanceBetween(latLng, m.getPosition()) };
   });
+
   distances.sort((a,b) => a.dist - b.dist);
   const nearest = distances.slice(0, NEAREST_COUNT);
 
-  highlightedMarkers.forEach(m => { m.setIcon(null); m.setZIndex(null); });
+  highlightedMarkers.forEach(m => { m.setIcon(null); m.setZIndex(null); m.setAnimation(null); });
   highlightedMarkers.length = 0;
 
   nearest.forEach((n, idx) => {
     const m = n.marker;
     highlightedMarkers.push(m);
-    m.setIcon('http://maps.google.com/mapfiles/ms/icons/green-dot.png');
     m.setZIndex(google.maps.Marker.MAX_ZINDEX + 1 + idx);
+    m.setAnimation(google.maps.Animation.DROP);
+    setTimeout(() => m.setAnimation(null), 900);
   });
 
   const bounds = new google.maps.LatLngBounds();
@@ -204,10 +216,11 @@ function findAndShowNearest(latLng) {
   map.fitBounds(bounds);
   if (map.getZoom() > 15) map.setZoom(15);
 
-  renderResultsList(nearest);
+  renderResultsList(nearest, latLng);
 }
 
-function renderResultsList(nearestArray) {
+/* ---------------- UI: Results list ---------------- */
+function renderResultsList(nearestArray, userLatLng) {
   const container = document.getElementById('results');
   container.innerHTML = '';
   const header = document.createElement('div');
@@ -229,20 +242,22 @@ function renderResultsList(nearestArray) {
         ${md['what to expect'] ? `<div class="result-detail"><strong>What to expect:</strong> ${escapeHtml(md['what to expect'])}</div>` : ''}
         ${md['what to bring'] ? `<div class="result-detail"><strong>What to bring:</strong> ${escapeHtml(md['what to bring'])}</div>` : ''}
         ${md.cost ? `<div class="result-detail"><strong>Cost:</strong> ${escapeHtml(md.cost)}</div>` : ''}
+        ${md.hours ? `<div class="result-detail"><strong>Hours:</strong> ${escapeHtml(md.hours)}</div>` : ''}
         <div style="margin-top:8px">
           <button class="view-link" data-marker-index="${idx}">View on map</button>
         </div>
       </div>
     `;
     item.querySelector('.view-link').addEventListener('click', () => {
-      openInfoForMarker(m);
-      map.panTo(m.getPosition());
+      openInfoForMarker(n.marker);
+      map.panTo(n.marker.getPosition());
       map.setZoom(15);
     });
     container.appendChild(item);
   });
 }
 
+/* ---------------- Open InfoWindow for a marker ---------------- */
 function openInfoForMarker(marker) {
   const md = marker.metadata || {};
   const html = `<div style="min-width:220px">
@@ -257,6 +272,7 @@ function openInfoForMarker(marker) {
   infoWindow.open(map, marker);
 }
 
+/* ---------------- Utility helpers ---------------- */
 function fitMapToAllMarkers() {
   if (!allMarkers.length) return;
   const bounds = new google.maps.LatLngBounds();
@@ -331,3 +347,4 @@ function escapeHtml(s) {
 
 </body>
 </html>
+
