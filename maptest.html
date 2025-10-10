@@ -219,11 +219,11 @@ function renderResultsList(nearestArray, userLatLng) {
     let sessionsHtml = '';
     loc.sessions.forEach(s => {
       sessionsHtml += `<div class="result-detail" style="margin-bottom:8px;">
-        ${escapeHtml(s['session time'] || '')}<br>
-        ${escapeHtml(s['service provided'] || '')}<br>
-        ${s.cost ? `Cost: ${escapeHtml(s.cost)}<br>` : ''}
-        ${escapeHtml(s['requirements or eligibility'] || '')}
-        ${s['contact details'] ? `<br>Contact: <a href="${escapeHtml(s['contact details'])}" target="_blank">${escapeHtml(s['contact details'])}</a>` : ''}
+        <strong>Session Time:</strong> ${escapeHtml(s['session time'] || '')}<br>
+        <strong>Service Provided:</strong> ${escapeHtml(s['service provided'] || '')}<br>
+        ${s.cost ? `<strong>Cost:</strong> ${escapeHtml(s.cost)}<br>` : ''}
+        <strong>Eligibility/Requirements:</strong> ${escapeHtml(s['requirements or eligibility'] || '')}
+        ${s['contact details'] ? `<br><strong>Contact:</strong> <a href="${escapeHtml(s['contact details'])}" target="_blank">${escapeHtml(s['contact details'])}</a>` : ''}
       </div>`;
     });
 
@@ -231,7 +231,7 @@ function renderResultsList(nearestArray, userLatLng) {
       <div class="result-rank">${idx+1}</div>
       <div class="result-body">
         <div class="result-title">${escapeHtml(loc.metadata.name || loc.metadata.address || 'Location')}</div>
-        <div class="result-meta">${escapeHtml(loc.metadata.address || '')} · ${(n.dist/1000).toFixed(2)} km</div>
+        <div class="result-meta"><strong>Address:</strong> ${escapeHtml(loc.metadata.address || '')} · ${(n.dist/1000).toFixed(2)} km</div>
         ${sessionsHtml}
         ${loc.sessions[0]['closest bus services'] ? `<div class="result-detail"><strong>Closest Bus Services:</strong> ${escapeHtml(loc.sessions[0]['closest bus services'])}</div>` : ''}
         <div style="margin-top:8px">
@@ -252,14 +252,14 @@ function renderResultsList(nearestArray, userLatLng) {
 /* ---------------- InfoWindow ---------------- */
 function openInfoForMarker(marker) {
   const loc = marker.metadata;
-  let html = `<div style="min-width:220px"><strong>${escapeHtml(loc.metadata.name || '')}</strong><br>${escapeHtml(loc.metadata.address || '')}<br><br>`;
+  let html = `<div style="min-width:220px"><strong>${escapeHtml(loc.metadata.name || '')}</strong><br><strong>Address:</strong> ${escapeHtml(loc.metadata.address || '')}<br><br>`;
 
   loc.sessions.forEach(s => {
-    html += `${escapeHtml(s['session time'] || '')}<br>`;
-    html += `${escapeHtml(s['service provided'] || '')}<br>`;
-    if (s.cost) html += `Cost: ${escapeHtml(s.cost)}<br>`;
-    if (s['requirements or eligibility']) html += `${escapeHtml(s['requirements or eligibility'])}<br>`;
-    if (s['contact details']) html += `Contact: <a href="${escapeHtml(s['contact details'])}" target="_blank">${escapeHtml(s['contact details'])}</a><br>`;
+    html += `<strong>Session Time:</strong> ${escapeHtml(s['session time'] || '')}<br>`;
+    html += `<strong>Service Provided:</strong> ${escapeHtml(s['service provided'] || '')}<br>`;
+    if (s.cost) html += `<strong>Cost:</strong> ${escapeHtml(s.cost)}<br>`;
+    if (s['requirements or eligibility']) html += `<strong>Eligibility/Requirements:</strong> ${escapeHtml(s['requirements or eligibility'])}<br>`;
+    if (s['contact details']) html += `<strong>Contact:</strong> <a href="${escapeHtml(s['contact details'])}" target="_blank">${escapeHtml(s['contact details'])}</a><br>`;
     html += `<br>`;
   });
 
@@ -345,3 +345,4 @@ function escapeHtml(s) {
 
 </body>
 </html>
+
