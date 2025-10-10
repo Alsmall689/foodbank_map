@@ -17,8 +17,7 @@
       position:relative;
     }
     #address { flex:1; padding:10px 12px; font-size:15px; border-radius:6px; border:1px solid #ddd; }
-    #find-btn, #reset-btn { padding:10px 14px; font-size:15px; border-radius:6px; border:0; background:#1a73e8; color:#fff; cursor:pointer; }
-    #reset-btn { background:#aaa; }
+    #find-btn { padding:10px 14px; font-size:15px; border-radius:6px; border:0; background:#1a73e8; color:#fff; cursor:pointer; }
     #status { font-size:13px; color:#666; margin-left:8px; min-width:220px; }
     #map { height:60vh; width:100%; }
     #results { padding:12px; background:#fafafa; border-top:1px solid #eee; }
@@ -41,7 +40,6 @@
   <div id="topbar">
     <input id="address" placeholder="Enter postcode or address (or pick from suggestions)..." />
     <button id="find-btn">Find nearest</button>
-    <button id="reset-btn">Reset</button>
     <div id="status">Loading markers…</div>
   </div>
 
@@ -77,11 +75,11 @@ function initMap() {
   attachUIHandlers();
 
   loadSheetData().then(rows => {
-    const grouped = groupByLocation(rows);
-    placeMarkers(grouped);
+    placeMarkers(rows);
   }).catch(err => {
     console.error('Load sheet failed', err);
     updateStatus('Failed to load markers. Check sheet sharing & console.');
+    document.getElementById('results').innerHTML = '<em>Error loading data — check console.</em>';
   });
 }
 
@@ -99,7 +97,6 @@ function initAutocomplete() {
 
 function attachUIHandlers() {
   document.getElementById('find-btn').addEventListener('click', onFindClick);
-  document.getElementById('reset-btn').addEventListener('click', resetMap);
   document.getElementById('address').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); onFindClick(); }
   });
@@ -122,27 +119,11 @@ async function onFindClick() {
 
 function onUserLocationSelected(latLng) {
   if (!latLng) return;
-  new google.maps.Marker({
-    position: latLng,
-    map,
-    icon: { path: google.maps.SymbolPath.CIRCLE, scale: 6, fillColor: '#1a73e8', fillOpacity: 1, strokeColor: '#fff', strokeWeight: 2 },
-    title: 'Your location'
-  });
   map.panTo(latLng);
   findAndShowNearest(latLng);
 }
 
-function resetMap() {
-  highlightedMarkers.forEach(m => {
-    m.setIcon(null);
-    m.setZIndex(null);
-  });
-  highlightedMarkers.length = 0;
-  document.getElementById('results').innerHTML = '<em>Type an address and press "Find nearest".</em>';
-  map.setCenter(DEFAULT_CENTER);
-  map.setZoom(DEFAULT_ZOOM);
-}
-
+/* ---------------- Load Google Sheet CSV ---------------- */
 async function loadSheetData() {
   updateStatus('Fetching sheet...');
   const txt = await fetchText(CSV_EXPORT_URL);
@@ -152,64 +133,63 @@ async function loadSheetData() {
   return rows;
 }
 
-function groupByLocation(rows) {
+/* ---------------- Place markers ---------------- */
+function placeMarkers(rows) {
+  allMarkers.forEach(m => m.setMap(null));
+  allMarkers.length = 0;
+
+  // group sessions by lat/lng
   const grouped = {};
   rows.forEach(r => {
     const row = normalizeRowKeys(r);
     const lat = parseFloat(row.lat);
     const lng = parseFloat(row.lng);
     if (!isFinite(lat) || !isFinite(lng)) return;
-    const key = `${lat.toFixed(5)},${lng.toFixed(5)}`;
-    if (!grouped[key]) grouped[key] = [];
-    grouped[key].push(row);
+    const key = `${lat},${lng}`;
+    if (!grouped[key]) grouped[key] = { lat, lng, sessions: [], metadata: row };
+    grouped[key].sessions.push(row);
   });
-  return Object.values(grouped);
-}
 
-function placeMarkers(groups) {
-  allMarkers.forEach(m => m.setMap(null));
-  allMarkers.length = 0;
-
-  groups.forEach((group, i) => {
-    const main = group[0];
-    const lat = parseFloat(main.lat);
-    const lng = parseFloat(main.lng);
-    const pos = new google.maps.LatLng(lat, lng);
+  Object.values(grouped).forEach(loc => {
+    const pos = new google.maps.LatLng(loc.lat, loc.lng);
     const marker = new google.maps.Marker({
       position: pos,
       map,
-      title: main.name || main.address || `Location ${i+1}`
+      title: loc.metadata.name || loc.metadata.address || 'Marker'
     });
-    marker.metadata = { group };
+    marker.metadata = loc;
     marker.addListener('click', () => openInfoForMarker(marker));
     allMarkers.push(marker);
   });
 
-  if (allMarkers.length === 0) {
+  if (!allMarkers.length) {
     updateStatus('No markers found in sheet.');
+    map.setCenter(DEFAULT_CENTER);
+    map.setZoom(DEFAULT_ZOOM);
+    document.getElementById('results').innerHTML = '<em>No locations available.</em>';
     return;
   }
   fitMapToAllMarkers();
-  updateStatus(`${allMarkers.length} locations loaded.`);
-  document.getElementById('results').innerHTML = '<em>Type an address and press "Find nearest".</em>';
+  updateStatus(`${allMarkers.length} markers placed.`);
+  document.getElementById('results').innerHTML = '<em>Type an address and press "Find nearest" or choose from suggestions.</em>';
 }
 
+/* ---------------- Find nearest N ---------------- */
 function findAndShowNearest(latLng) {
-  if (!latLng || allMarkers.length === 0) return;
-  const distances = allMarkers.map(m => ({
-    marker: m,
-    dist: google.maps.geometry.spherical.computeDistanceBetween(latLng, m.getPosition())
-  }));
+  if (!latLng || !allMarkers.length) return;
+  const distances = allMarkers.map(m => ({ marker: m, dist: google.maps.geometry.spherical.computeDistanceBetween(latLng, m.getPosition()) }));
   distances.sort((a,b) => a.dist - b.dist);
   const nearest = distances.slice(0, NEAREST_COUNT);
 
-  highlightedMarkers.forEach(m => m.setIcon(null));
+  highlightedMarkers.forEach(m => { m.setIcon(null); m.setZIndex(null); m.setAnimation(null); });
   highlightedMarkers.length = 0;
 
-  nearest.forEach(n => {
+  nearest.forEach((n, idx) => {
     const m = n.marker;
     highlightedMarkers.push(m);
-    m.setIcon('http://maps.google.com/mapfiles/ms/icons/green-dot.png');
+    m.setZIndex(google.maps.Marker.MAX_ZINDEX + 1 + idx);
+    m.setAnimation(google.maps.Animation.DROP);
+    setTimeout(() => m.setAnimation(null), 900);
   });
 
   const bounds = new google.maps.LatLngBounds();
@@ -217,35 +197,49 @@ function findAndShowNearest(latLng) {
   bounds.extend(latLng);
   map.fitBounds(bounds);
   if (map.getZoom() > 15) map.setZoom(15);
-  renderResultsList(nearest);
+
+  renderResultsList(nearest, latLng);
 }
 
-function renderResultsList(nearestArray) {
+/* ---------------- Results list ---------------- */
+function renderResultsList(nearestArray, userLatLng) {
   const container = document.getElementById('results');
-  container.innerHTML = `<strong>Nearest ${nearestArray.length} locations</strong>`;
+  container.innerHTML = '';
+  const header = document.createElement('div');
+  header.style.marginBottom = '8px';
+  header.innerHTML = `<strong>Nearest ${nearestArray.length} locations</strong>`;
+  container.appendChild(header);
+
   nearestArray.forEach((n, idx) => {
-    const group = n.marker.metadata.group;
-    const distKm = (n.dist / 1000).toFixed(2);
-    const first = group[0];
+    const m = n.marker;
+    const loc = m.metadata;
     const item = document.createElement('div');
     item.className = 'result-item';
-    const sessionsHTML = group.map(s => `
-      <div class="result-detail"><strong>${escapeHtml(s['session time'] || '')}:</strong> ${escapeHtml(s['service provided'] || '')}</div>
-      ${s['requirements or eligibility'] ? `<div class="result-detail">(${escapeHtml(s['requirements or eligibility'])})</div>` : ''}
-      ${s.cost ? `<div class="result-detail"><strong>Cost:</strong> ${escapeHtml(s.cost)}</div>` : ''}
-    `).join('');
+
+    let sessionsHtml = '';
+    loc.sessions.forEach(s => {
+      sessionsHtml += `<div class="result-detail" style="margin-bottom:8px;">
+        ${escapeHtml(s['session time'] || '')}<br>
+        ${escapeHtml(s['service provided'] || '')}<br>
+        ${s.cost ? `Cost: ${escapeHtml(s.cost)}<br>` : ''}
+        ${escapeHtml(s['requirements or eligibility'] || '')}
+        ${s['contact details'] ? `<br>Contact: <a href="${escapeHtml(s['contact details'])}" target="_blank">${escapeHtml(s['contact details'])}</a>` : ''}
+      </div>`;
+    });
 
     item.innerHTML = `
       <div class="result-rank">${idx+1}</div>
       <div class="result-body">
-        <div class="result-title">${escapeHtml(first.name || 'Location')}</div>
-        <div class="result-meta">${escapeHtml(first.address || '')} · ${distKm} km</div>
-        ${sessionsHTML}
-        ${first['closest bus services'] ? `<div class="result-detail" style="margin-top:6px;"><strong>Closest bus services:</strong> ${escapeHtml(first['closest bus services'])}</div>` : ''}
+        <div class="result-title">${escapeHtml(loc.metadata.name || loc.metadata.address || 'Location')}</div>
+        <div class="result-meta">${escapeHtml(loc.metadata.address || '')} · ${(n.dist/1000).toFixed(2)} km</div>
+        ${sessionsHtml}
+        ${loc.sessions[0]['closest bus services'] ? `<div class="result-detail"><strong>Closest Bus Services:</strong> ${escapeHtml(loc.sessions[0]['closest bus services'])}</div>` : ''}
         <div style="margin-top:8px">
-          <button class="view-link">View on map</button>
+          <button class="view-link" data-marker-index="${idx}">View on map</button>
         </div>
-      </div>`;
+      </div>
+    `;
+
     item.querySelector('.view-link').addEventListener('click', () => {
       openInfoForMarker(n.marker);
       map.panTo(n.marker.getPosition());
@@ -255,26 +249,31 @@ function renderResultsList(nearestArray) {
   });
 }
 
+/* ---------------- InfoWindow ---------------- */
 function openInfoForMarker(marker) {
-  const group = marker.metadata.group;
-  const first = group[0];
-  const sessions = group.map(s => `
-    <div style="margin-bottom:4px;"><strong>${escapeHtml(s['session time'] || '')}:</strong> ${escapeHtml(s['service provided'] || '')}</div>
-    ${s['requirements or eligibility'] ? `<div style="font-size:12px;">(${escapeHtml(s['requirements or eligibility'])})</div>` : ''}
-    ${s.cost ? `<div style="font-size:12px;"><strong>Cost:</strong> ${escapeHtml(s.cost)}</div>` : ''}
-  `).join('');
+  const loc = marker.metadata;
+  let html = `<div style="min-width:220px"><strong>${escapeHtml(loc.metadata.name || '')}</strong><br>${escapeHtml(loc.metadata.address || '')}<br><br>`;
 
-  const html = `<div style="min-width:220px">
-    <strong>${escapeHtml(first.name || '')}</strong><br>
-    <div style="margin-top:6px;font-size:13px;color:#333">${escapeHtml(first.address || '')}</div>
-    <div style="margin-top:8px;font-size:13px;">${sessions}</div>
-    ${first['closest bus services'] ? `<div style="margin-top:8px;font-size:13px;"><strong>Closest bus services:</strong> ${escapeHtml(first['closest bus services'])}</div>` : ''}
-  </div>`;
+  loc.sessions.forEach(s => {
+    html += `${escapeHtml(s['session time'] || '')}<br>`;
+    html += `${escapeHtml(s['service provided'] || '')}<br>`;
+    if (s.cost) html += `Cost: ${escapeHtml(s.cost)}<br>`;
+    if (s['requirements or eligibility']) html += `${escapeHtml(s['requirements or eligibility'])}<br>`;
+    if (s['contact details']) html += `Contact: <a href="${escapeHtml(s['contact details'])}" target="_blank">${escapeHtml(s['contact details'])}</a><br>`;
+    html += `<br>`;
+  });
+
+  if (loc.sessions[0]['closest bus services']) {
+    html += `<strong>Closest Bus Services:</strong> ${escapeHtml(loc.sessions[0]['closest bus services'])}`;
+  }
+  html += `</div>`;
   infoWindow.setContent(html);
   infoWindow.open(map, marker);
 }
 
+/* ---------------- Utility ---------------- */
 function fitMapToAllMarkers() {
+  if (!allMarkers.length) return;
   const bounds = new google.maps.LatLngBounds();
   allMarkers.forEach(m => bounds.extend(m.getPosition()));
   map.fitBounds(bounds);
@@ -283,7 +282,7 @@ function fitMapToAllMarkers() {
 
 function normalizeRowKeys(obj) {
   const out = {};
-  Object.keys(obj).forEach(k => out[k.trim().toLowerCase()] = obj[k]);
+  Object.keys(obj).forEach(k => { out[k.trim().toLowerCase()] = obj[k]; });
   return out;
 }
 
@@ -298,7 +297,7 @@ function geocodeAddress(address) {
 
 function fetchText(url) {
   return fetch(url, { cache: 'no-store' }).then(r => {
-    if (!r.ok) throw new Error('Network error: ' + r.status);
+    if (!r.ok) throw new Error('Network response not ok: ' + r.status);
     return r.text();
   });
 }
@@ -306,28 +305,28 @@ function fetchText(url) {
 function parseCSV(text) {
   text = text.replace(/^\uFEFF/, '').trim();
   if (!text) return [];
-  const lines = text.split(/\r?\n/);
+  const lines = text.split(/\r\n|\n/).filter(Boolean);
+  if (!lines.length) return [];
   const headers = splitCSVLine(lines.shift()).map(h => h.trim());
   return lines.map(line => {
     const cols = splitCSVLine(line);
     const obj = {};
-    headers.forEach((h, i) => obj[h] = cols[i] ? cols[i].trim() : '');
+    headers.forEach((h, i) => obj[h] = cols[i] !== undefined ? cols[i].trim() : '');
     return obj;
   });
 }
-
 function splitCSVLine(line) {
   const out = [];
   let cur = '', inQuotes = false;
-  for (let i=0;i<line.length;i++){
-    const ch=line[i];
-    if(inQuotes){
-      if(ch==='"'){ if(line[i+1]==='"'){cur+='"';i++;}else{inQuotes=false;} }
-      else cur+=ch;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"') { if (line[i+1] === '"') { cur += '"'; i++; } else { inQuotes = false; } }
+      else cur += ch;
     } else {
-      if(ch==='"'){inQuotes=true;}
-      else if(ch===','){out.push(cur);cur='';}
-      else cur+=ch;
+      if (ch === '"') { inQuotes = true; }
+      else if (ch === ',') { out.push(cur); cur = ''; }
+      else cur += ch;
     }
   }
   out.push(cur);
@@ -336,9 +335,7 @@ function splitCSVLine(line) {
 
 function escapeHtml(s) {
   if (!s) return '';
-  return String(s).replace(/[&<>"']/g, c => ({
-    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
-  })[c]);
+  return String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;', "'":'&#39;' })[c]);
 }
 </script>
 
@@ -348,4 +345,3 @@ function escapeHtml(s) {
 
 </body>
 </html>
-
