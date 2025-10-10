@@ -259,9 +259,15 @@ function openInfoForMarker(marker) {
     html += `<strong>Service Provided:</strong> ${escapeHtml(s['service provided'] || '')}<br>`;
     if (s.cost) html += `<strong>Cost:</strong> ${escapeHtml(s.cost)}<br>`;
     if (s['requirements or eligibility']) html += `<strong>Eligibility/Requirements:</strong> ${escapeHtml(s['requirements or eligibility'])}<br>`;
-    if (s['contact details']) html += `<strong>Contact:</strong> <a href="${escapeHtml(s['contact details'])}" target="_blank">${escapeHtml(s['contact details'])}</a><br>`;
     html += `<br>`;
   });
+
+  // ✅ Show Contact only once (not per session)
+  const contact = loc.sessions[0]['contact details'];
+  if (contact) {
+    const isWebsite = contact.startsWith('http');
+    html += `<strong>Contact:</strong> ${isWebsite ? `<a href="${escapeHtml(contact)}" target="_blank">${escapeHtml(contact)}</a>` : escapeHtml(contact)}<br><br>`;
+  }
 
   if (loc.sessions[0]['closest bus services']) {
     html += `<strong>Closest Bus Services:</strong> ${escapeHtml(loc.sessions[0]['closest bus services'])}`;
