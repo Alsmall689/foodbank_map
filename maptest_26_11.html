@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Find nearest foodbanks — Map</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial; color:#222; }
+    #topbar {
+      display:flex;
+      gap:8px;
+      align-items:center;
+      padding:12px;
+      background:#fff;
+      box-shadow:0 2px 8px rgba(0,0,0,0.06);
+      z-index:10;
+      position:relative;
+    }
+    #address { flex:1; padding:10px 12px; font-size:15px; border-radius:6px; border:1px solid #ddd; }
+    #find-btn { padding:10px 14px; font-size:15px; border-radius:6px; border:0; background:#1a73e8; color:#fff; cursor:pointer; }
+    #status { font-size:13px; color:#666; margin-left:8px; min-width:220px; }
+    #map { height:60vh; width:100%; }
+    #results { padding:12px; background:#fafafa; border-top:1px solid #eee; }
+    .result-item {
+      display:flex; gap:12px; align-items:flex-start;
+      padding:10px; border-radius:8px; margin-bottom:10px; background:#fff;
+      box-shadow:0 1px 2px rgba(0,0,0,0.03);
+    }
+    .result-rank { font-weight:700; min-width:28px; text-align:center; color:#1a73e8; }
+    .result-body { flex:1; }
+    .result-title { font-size:16px; font-weight:700; margin-bottom:6px; }
+    .result-meta { font-size:13px; color:#444; margin-bottom:8px; }
+    .result-detail { font-size:13px; color:#555; margin-bottom:4px; }
+    .view-link { font-size:13px; color:#1a73e8; cursor:pointer; text-decoration:underline; background:none; border:0; padding:0; }
+    @media(max-width:700px){ #topbar{ flex-direction:column; align-items:stretch } #status{ margin-left:0 } }
+
+#reset-btn {
+  padding:10px 14px;
+  font-size:15px;
+  border-radius:6px;
+  border:1px solid #ccc;
+  background:#f4f4f4;
+  cursor:pointer;
+}
+
+  </style>
+</head>
+<body>
+
+  <div id="topbar">
+    <input id="address" placeholder="Enter postcode or address (or pick from suggestions)..." />
+    <button id="find-btn">Find nearest</button> 
+    <button id="reset-btn">Reset</button>
+    <div id="status">Loading markers…</div>
+  </div>
+
+  <div id="map"></div>
+
+  <div id="results" aria-live="polite"></div>
+
+<script>
+const SHEET_ID = '1eOIxDYVXzRK_Kvx5iCUJlyBslQjptlcvM-7cMDaphgs';
+const CSV_EXPORT_URL = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/export?format=csv&gid=0`;
+const NEAREST_COUNT = 3;
+const DEFAULT_CENTER = { lat: 51.537, lng: 0.71 };
+const DEFAULT_ZOOM = 12;
+
+let map, geocoder, infoWindow;
+const allMarkers = [];
+const highlightedMarkers = [];
+let userLocationMarker = null;
+
+function updateStatus(txt) { document.getElementById('status').textContent = txt; }
+
+function initMap() {
+  map = new google.maps.Map(document.getElementById('map'), {
+    center: DEFAULT_CENTER,
+    zoom: DEFAULT_ZOOM,
+    mapTypeControl: false,
+  });
+  geocoder = new google.maps.Geocoder();
+  infoWindow = new google.maps.InfoWindow();
+
+  initAutocomplete();
+  attachUIHandlers();
+
+  loadSheetData().then(rows => {
+    placeMarkers(rows);
+  }).catch(err => {
+    console.error('Load sheet failed', err);
+    updateStatus('Failed to load markers. Check sheet sharing & console.');
+    document.getElementById('results').innerHTML = '<em>Error loading data — check console.</em>';
+  });
+}
+
+function initAutocomplete() {
+  const input = document.getElementById('address');
+  const ac = new google.maps.places.Autocomplete(input, { fields: ['geometry','formatted_address','name'] });
+  ac.bindTo('bounds', map);
+  ac.addListener('place_changed', () => {
+    const place = ac.getPlace();
+    if (!place.geometry) return;
+    const loc = place.geometry.location;
+    onUserLocationSelected(loc);
+  });
+}
+
+function attachUIHandlers() {
+  document.getElementById('find-btn').addEventListener('click', onFindClick);
+  document.getElementById('address').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); onFindClick(); }
+  });
+}
+document.getElementById('reset-btn').addEventListener('click', () => {
+  // Clear address box
+  document.getElementById('address').value = '';
+
+  // Remove any user marker (blue dot)
+  if (window.userMarker) {
+    userMarker.setMap(null);
+    userMarker = null;
+  }
+
+  // Reset highlighted markers back to default icons
+  highlightedMarkers.forEach(m => m.setIcon(null));
+  highlightedMarkers.length = 0;
+
+  // Reset map view
+  map.setCenter(DEFAULT_CENTER);
+  map.setZoom(DEFAULT_ZOOM);
+
+  // Clear results list
+  document.getElementById('results').innerHTML =
+    '<em>Type an address and press "Find nearest" or choose from suggestions.</em>';
+
+  updateStatus('Map reset');
+});
+
+
+async function onFindClick() {
+  const address = document.getElementById('address').value.trim();
+  if (!address) { alert('Type an address or pick from suggestions.'); return; }
+  updateStatus('Geocoding address...');
+  try {
+    const loc = await geocodeAddress(address);
+    onUserLocationSelected(loc);
+    updateStatus('Address found');
+  } catch (err) {
+    console.error(err);
+    updateStatus('Geocode failed');
+    alert('Geocode failed: ' + err);
+  }
+}
+
+function onUserLocationSelected(latLng) {
+  if (!latLng) return;
+
+  // Remove previous blue dot if exists
+  if (userLocationMarker) userLocationMarker.setMap(null);
+
+  // Add a blue dot for the entered location
+  userLocationMarker = new google.maps.Marker({
+    position: latLng,
+    map,
+    icon: {
+      path: google.maps.SymbolPath.CIRCLE,
+      scale: 8,
+      fillColor: '#4285F4',
+      fillOpacity: 1,
+      strokeColor: 'white',
+      strokeWeight: 2
+    },
+    title: 'Your location'
+  });
+
+  map.panTo(latLng);
+  findAndShowNearest(latLng);
+}
+
+/* ---------------- Load Google Sheet CSV ---------------- */
+async function loadSheetData() {
+  updateStatus('Fetching sheet...');
+  const txt = await fetchText(CSV_EXPORT_URL);
+  updateStatus('Parsing sheet...');
+  const rows = parseCSV(txt);
+  updateStatus(`${rows.length} rows loaded — placing markers...`);
+  return rows;
+}
+
+/* ---------------- Place markers ---------------- */
+function placeMarkers(rows) {
+  allMarkers.forEach(m => m.setMap(null));
+  allMarkers.length = 0;
+
+  const grouped = {};
+  rows.forEach(r => {
+    const row = normalizeRowKeys(r);
+    const lat = parseFloat(row.lat);
+    const lng = parseFloat(row.lng);
+    if (!isFinite(lat) || !isFinite(lng)) return;
+    const key = `${lat},${lng}`;
+    if (!grouped[key]) grouped[key] = { lat, lng, sessions: [], metadata: row };
+    grouped[key].sessions.push(row);
+  });
+
+  Object.values(grouped).forEach(loc => {
+    const pos = new google.maps.LatLng(loc.lat, loc.lng);
+    const marker = new google.maps.Marker({
+      position: pos,
+      map,
+      title: loc.metadata.name || loc.metadata.address || 'Marker'
+    });
+    marker.metadata = loc;
+    marker.addListener('click', () => openInfoForMarker(marker));
+    allMarkers.push(marker);
+  });
+
+  if (!allMarkers.length) {
+    updateStatus('No markers found in sheet.');
+    map.setCenter(DEFAULT_CENTER);
+    map.setZoom(DEFAULT_ZOOM);
+    document.getElementById('results').innerHTML = '<em>No locations available.</em>';
+    return;
+  }
+  fitMapToAllMarkers();
+  updateStatus(`${allMarkers.length} markers placed.`);
+  document.getElementById('results').innerHTML = '<em>Type an address and press "Find nearest" or choose from suggestions.</em>';
+}
+
+/* ---------------- Find nearest N ---------------- */
+function findAndShowNearest(latLng) {
+  if (!latLng || !allMarkers.length) return;
+
+  const distances = allMarkers.map(m => ({
+    marker: m,
+    dist: google.maps.geometry.spherical.computeDistanceBetween(latLng, m.getPosition())
+  }));
+  distances.sort((a,b) => a.dist - b.dist);
+  const nearest = distances.slice(0, NEAREST_COUNT);
+
+  // Reset all marker icons
+  allMarkers.forEach(m => m.setIcon(null));
+
+  // Highlight the nearest ones in green
+  nearest.forEach(n => {
+    n.marker.setIcon('http://maps.google.com/mapfiles/ms/icons/green-dot.png');
+  });
+
+  const bounds = new google.maps.LatLngBounds();
+  nearest.forEach(n => bounds.extend(n.marker.getPosition()));
+  bounds.extend(latLng);
+  map.fitBounds(bounds);
+  if (map.getZoom() > 15) map.setZoom(15);
+
+  renderResultsList(nearest, latLng);
+}
+
+/* ---------------- Results list ---------------- */
+function renderResultsList(nearestArray, userLatLng) {
+  const container = document.getElementById('results');
+  container.innerHTML = '';
+  const header = document.createElement('div');
+  header.style.marginBottom = '8px';
+  header.innerHTML = `<strong>Nearest ${nearestArray.length} locations</strong>`;
+  container.appendChild(header);
+
+  nearestArray.forEach((n, idx) => {
+    const m = n.marker;
+    const loc = m.metadata;
+    const item = document.createElement('div');
+    item.className = 'result-item';
+
+    let sessionsHtml = '';
+    loc.sessions.forEach(s => {
+      sessionsHtml += `<div class="result-detail" style="margin-bottom:8px;">
+        <strong>Session Time:</strong> ${escapeHtml(s['session time'] || '')}<br>
+        <strong>Service Provided:</strong> ${escapeHtml(s['service provided'] || '')}<br>
+        ${s.cost ? `<strong>Cost:</strong> ${escapeHtml(s.cost)}<br>` : ''}
+        <strong>Eligibility/Requirements:</strong> ${escapeHtml(s['requirements or eligibility'] || '')}
+      </div>`;
+    });
+
+    const contact = loc.sessions[0]['contact details'] 
+      ? `<div class="result-detail"><strong>Contact:</strong> ${formatContact(loc.sessions[0]['contact details'])}</div>`
+      : '';
+
+    const bus = loc.sessions[0]['closest bus services']
+      ? `<div class="result-detail"><strong>Closest Bus Services:</strong> ${escapeHtml(loc.sessions[0]['closest bus services'])}</div>`
+      : '';
+
+    item.innerHTML = `
+      <div class="result-rank">${idx+1}</div>
+      <div class="result-body">
+        <div class="result-title">${escapeHtml(loc.metadata.name || loc.metadata.address || 'Location')}</div>
+        <div class="result-meta"><strong>Address:</strong> ${escapeHtml(loc.metadata.address || '')} · ${(n.dist/1000).toFixed(2)} km</div>
+        ${sessionsHtml}
+        ${contact}
+        ${bus}
+        <div style="margin-top:8px">
+          <button class="view-link" data-marker-index="${idx}">View on map</button>
+        </div>
+      </div>
+    `;
+
+    item.querySelector('.view-link').addEventListener('click', () => {
+      openInfoForMarker(n.marker);
+      map.panTo(n.marker.getPosition());
+      map.setZoom(15);
+    });
+    container.appendChild(item);
+  });
+}
+
+/* ---------------- InfoWindow ---------------- */
+function openInfoForMarker(marker) {
+  const loc = marker.metadata;
+  let html = `<div style="min-width:220px"><strong>${escapeHtml(loc.metadata.name || '')}</strong><br><strong>Address:</strong> ${escapeHtml(loc.metadata.address || '')}<br><br>`;
+
+  loc.sessions.forEach(s => {
+    html += `<strong>Session Time:</strong> ${escapeHtml(s['session time'] || '')}<br>`;
+    html += `<strong>Service Provided:</strong> ${escapeHtml(s['service provided'] || '')}<br>`;
+    if (s.cost) html += `<strong>Cost:</strong> ${escapeHtml(s.cost)}<br>`;
+    if (s['requirements or eligibility']) html += `<strong>Eligibility/Requirements:</strong> ${escapeHtml(s['requirements or eligibility'])}<br>`;
+    html += `<br>`;
+  });
+
+  if (loc.sessions[0]['contact details']) html += `<strong>Contact:</strong> ${formatContact(loc.sessions[0]['contact details'])}<br>`;
+  if (loc.sessions[0]['closest bus services']) html += `<strong>Closest Bus Services:</strong> ${escapeHtml(loc.sessions[0]['closest bus services'])}`;
+  html += `</div>`;
+
+  infoWindow.setContent(html);
+  infoWindow.open(map, marker);
+}
+
+/* ---------------- Utility ---------------- */
+function formatContact(c) {
+  if (!c) return '';
+  if (c.startsWith('http://') || c.startsWith('https://')) {
+    return `<a href="${escapeHtml(c)}" target="_blank">${escapeHtml(c)}</a>`;
+  }
+  return escapeHtml(c);
+}
+
+function fitMapToAllMarkers() {
+  if (!allMarkers.length) return;
+  const bounds = new google.maps.LatLngBounds();
+  allMarkers.forEach(m => bounds.extend(m.getPosition()));
+  map.fitBounds(bounds);
+  if (map.getZoom() > 14) map.setZoom(14);
+}
+
+function normalizeRowKeys(obj) {
+  const out = {};
+  Object.keys(obj).forEach(k => { out[k.trim().toLowerCase()] = obj[k]; });
+  return out;
+}
+
+function geocodeAddress(address) {
+  return new Promise((resolve, reject) => {
+    geocoder.geocode({ address }, (results, status) => {
+      if (status === 'OK' && results[0]) resolve(results[0].geometry.location);
+      else reject(status || 'NO_RESULTS');
+    });
+  });
+}
+
+function fetchText(url) {
+  return fetch(url, { cache: 'no-store' }).then(r => {
+    if (!r.ok) throw new Error('Network response not ok: ' + r.status);
+    return r.text();
+  });
+}
+
+function parseCSV(text) {
+  text = text.replace(/^\uFEFF/, '').trim();
+  if (!text) return [];
+  const lines = text.split(/\r\n|\n/).filter(Boolean);
+  if (!lines.length) return [];
+  const headers = splitCSVLine(lines.shift()).map(h => h.trim());
+  return lines.map(line => {
+    const cols = splitCSVLine(line);
+    const obj = {};
+    headers.forEach((h, i) => obj[h] = cols[i] !== undefined ? cols[i].trim() : '');
+    return obj;
+  });
+}
+
+function splitCSVLine(line) {
+  const out = [];
+  let cur = '', inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"') { if (line[i+1] === '"') { cur += '"'; i++; } else { inQuotes = false; } }
+      else cur += ch;
+    } else {
+      if (ch === '"') { inQuotes = true; }
+      else if (ch === ',') { out.push(cur); cur = ''; }
+      else cur += ch;
+    }
+  }
+  out.push(cur);
+  return out;
+}
+
+function escapeHtml(s) {
+  if (!s) return '';
+  return String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;', "'":'&#39;' })[c]);
+}
+</script>
+
+<script async src="https://maps.googleapis.com/maps/api/js?key=AIzaSyAL6m7ueE2T0cohliMAJ-qWAhxGCOcBNYw&libraries=places,geometry&callback=initMap"></script>
+
+</body>
+</html>
+
